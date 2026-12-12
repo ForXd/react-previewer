@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   compileRspackBrowserProject,
   createRspackBrowserConfig,
@@ -38,6 +38,39 @@ class FakeBrowserHttpImportEsmPlugin {
 }
 
 describe('rspack browser compiler support', () => {
+  it('dispatches JSX to the worker without loading the Babel processor on the host', async () => {
+    vi.resetModules();
+    const loadProcessors = vi.fn(() => ({}));
+    vi.doMock('../src/lib/ReactPreview/compiler/ast/processors', loadProcessors);
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('Worker', class {});
+    try {
+      const { RspackBrowserPreviewCompiler } = await import(
+        '../src/lib/ReactPreview/preview/compilers/rspackBrowser'
+      );
+      const worker = { postMessage: vi.fn(), addEventListener: vi.fn(), terminate: vi.fn() };
+      const compiler = new RspackBrowserPreviewCompiler({
+        workerFactory: () => worker as unknown as Worker
+      });
+      const input = {
+        files: { 'App.tsx': 'export default () => <main />' },
+        entryFile: 'App.tsx',
+        depsInfo: {}
+      };
+      const pending = compiler.compile(input);
+      expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ input }));
+      expect(loadProcessors).not.toHaveBeenCalled();
+      compiler.cleanup();
+      await expect(pending).rejects.toThrow('terminated');
+      expect(worker.terminate).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.doUnmock('../src/lib/ReactPreview/compiler/ast/processors');
+      vi.resetModules();
+    }
+  });
+
   it('creates an ESM rspack config with known preview dependencies externalized', () => {
     const config = createRspackBrowserConfig(
       {
@@ -278,7 +311,7 @@ export default function App() {
     expect(result.output).toContain(
       'from "https://esm.sh/@arco-design/web-react@2.45.0/icon?target=es2022&external=react%2Creact-dom"'
     );
-    expect(result.output).toContain('from "https://esm.sh/react@19.2.8?target=es2022"');
+    expect(result.output).toContain('from "https://esm.sh/react@19.3.1?target=es2022"');
   });
 
   it('supports custom source metadata attribute names', async () => {

@@ -3,6 +3,24 @@ import { injectJSXSourceInfo } from '../src/lib/ReactPreview/compiler/ast/proces
 import { HTMLGenerator } from '../src/lib/ReactPreview/preview/utils/HTMLGenerator';
 
 describe('source metadata attributes', () => {
+  it('tracks full element ranges and preserves caller-provided attributes', () => {
+    const code = injectJSXSourceInfo(
+      [
+        'export default function App(props) {',
+        '  return <section {...props}>',
+        '    <br data-preview-file="override.tsx" />',
+        '  </section>;',
+        '}'
+      ].join('\n'),
+      { filename: 'App.tsx', files: {} }
+    );
+    expect(code).toContain('data-preview-line="2"');
+    expect(code).toContain('data-preview-end-line="4"');
+    expect(code).toContain('data-preview-end-column="12"');
+    expect(code).toContain('data-preview-file="override.tsx"');
+    expect(code.match(/data-preview-file=/g)).toHaveLength(2);
+  });
+
   it('uses data-preview attributes by default for injection and runtime lookup', () => {
     const code = injectJSXSourceInfo(
       'export default function App() { return <button>Save</button>; }',

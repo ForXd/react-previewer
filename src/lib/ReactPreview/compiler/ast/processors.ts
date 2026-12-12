@@ -1,248 +1,144 @@
-import type { ASTProcessor, TransformOptions } from '../types';
 import { transform } from '@babel/standalone';
-import { createJSXAttribute, hasAttribute, resolveRelativePath, getResolvedFilename } from '../utils';
-import { createModuleLogger } from '../../preview/utils/Logger';
-import { resolveSourceAttributeNames } from '../../preview/sourceAttributes';
+import type { ExpressionStatement, ImportDeclaration, JSXElement } from '@babel/types';
+import { TRANSFORM_OPTIONS } from '../../preview/constant';
 import { resolveDependencyUrl } from '../../preview/DependencyResolver';
-import { PreviewDependencyError } from '../../preview/errors';
-import type { Node } from '@babel/types';
+import { isPreviewDependencyError, PreviewDependencyError } from '../../preview/errors';
+import { resolveSourceAttributeNames, type SourceAttributeNames } from '../../preview/sourceAttributes';
+import type { TransformOptions } from '../types';
+import { createJSXAttribute, getResolvedFilename, moduleSpecifier, resolveRelativePath } from '../utils';
 
-const logger = createModuleLogger('ASTProcessors');
+function dependencyError(node: ImportDeclaration, filename: string) {
+  return new PreviewDependencyError({
+    dependencyName: node.source.value,
+    fileName: filename,
+    lineNumber: node.loc?.start.line,
+    columnNumber: node.loc ? node.loc.start.column + 1 : undefined
+  });
+}
 
-// 定义扩展的节点类型
-type ExtendedNode = Node & {
-  attributes?: Array<{
-    type: string;
-    name?: { type: string; name: string };
-    value?: { type: string; value: string };
-  }>;
-  source?: { value: string };
-  openingElement?: ExtendedNode;
-  closingElement?: ExtendedNode;
-  expression?: ExtendedNode;
-  type?: string;
-  loc?: {
-    start: { line: number; column: number };
-    end: { line: number; column: number };
+function resolveImport(node: ImportDeclaration, options: TransformOptions): string {
+  const { filename, files, depsInfo } = options;
+  const name = node.source.value;
+  if (name.startsWith('.')) {
+    const path = getResolvedFilename(resolveRelativePath(filename, name), files);
+    if (!Object.hasOwn(files, path) || !files[path]) throw dependencyError(node, filename);
+    return moduleSpecifier(path);
+  }
+
+  const url = resolveDependencyUrl(name, depsInfo ?? {}, TRANSFORM_OPTIONS);
+  if (!url) throw dependencyError(node, filename);
+  return url;
+}
+
+function styleLoader(
+  node: ImportDeclaration,
+  loader: '__reactPreviewLoadStyle' | '__reactPreviewInjectStyle',
+  args: [string, string]
+): ExpressionStatement {
+  return {
+    type: 'ExpressionStatement',
+    loc: node.loc,
+    expression: {
+      type: 'AwaitExpression',
+      argument: {
+        type: 'CallExpression',
+        callee: {
+          type: 'MemberExpression',
+          computed: false,
+          object: { type: 'Identifier', name: 'window' },
+          property: { type: 'Identifier', name: loader }
+        },
+        arguments: args.map((value) => ({ type: 'StringLiteral', value }))
+      }
+    }
   };
-};
-
-export class JSXDebugProcessor implements ASTProcessor {
-  process(node: Node, _: string, options: TransformOptions): void {
-    if (node.type === 'JSXOpeningElement') {
-      addJSXSourceInfoAttributes(node as ExtendedNode, options);
-    }
-  }
 }
 
-export class ImportProcessor implements ASTProcessor {
-  process(node: Node, source: string, options: TransformOptions): void {
-    if (node.type === 'ImportDeclaration') {
-      this.processImportDeclaration(node as ExtendedNode, source, options);
-    }
+function resolveStyle(node: ImportDeclaration, path: string, options: TransformOptions) {
+  const { filename, files, depsInfo } = options;
+  const name = node.source.value;
+  if (path.startsWith('./') || path.startsWith('../') || (path.startsWith('/') && !path.startsWith('//'))) {
+    const resolved = resolveRelativePath(filename, path);
+    const file = files[resolved] ? resolved : `${resolved}.css`;
+    const css = files[file];
+    if (!css) throw dependencyError(node, filename);
+    options.inlineStyles?.set(file, css);
+    return styleLoader(node, '__reactPreviewInjectStyle', [name, css]);
   }
 
-  private processImportDeclaration(node: ExtendedNode, source: string, options: TransformOptions): void {
-    const { filename, files, fileUrls, depsInfo } = options;
-    const moduleName = node.source?.value;
-
-    if (!moduleName || !filename) return;
-
-    // 检查是否是 CSS 导入
-    if (isCssImportPath(moduleName)) {
-      this.processCSSImport(node, source, options);
-      return;
-    }
-
-    if (moduleName.startsWith('.')) {
-      // 处理相对路径导入
-      const resolvedPath = resolveRelativePath(filename, moduleName);
-      const finalPath = getResolvedFilename(resolvedPath, files);
-
-      logger.debug("moduleName: =======", moduleName, resolvedPath, finalPath);
-
-      const url = fileUrls?.get(finalPath);
-      if (url && node.source) {
-        node.source.value = url;
-        logger.debug('Resolved local import:', finalPath, '-> URL:', url);
-      } else {
-        throw this.createDependencyError(moduleName, filename, node);
-      }
-    } else {
-      const esmUrl = resolveDependencyUrl(moduleName, depsInfo ?? {}, {
-        target: 'es2022',
-        external: ['react', 'react-dom']
-      });
-      if (!esmUrl) {
-        throw this.createDependencyError(moduleName, filename, node);
-      }
-      if (node.source) {
-        node.source.value = esmUrl;
-      }
-      logger.debug('Resolved external import in ast:', moduleName, '-> ESM URL:', esmUrl, depsInfo);
-    }
-  }
-
-  private createDependencyError(
-    dependencyName: string,
-    fileName: string,
-    node: ExtendedNode
-  ): PreviewDependencyError {
-    return new PreviewDependencyError({
-      dependencyName,
-      fileName,
-      lineNumber: node.loc?.start.line,
-      columnNumber: node.loc ? node.loc.start.column + 1 : undefined
-    });
-  }
-
-  private processCSSImport(node: ExtendedNode, _: string, options: TransformOptions): void {
-    const { filename, files, depsInfo } = options;
-    const cssPath = node.source?.value;
-
-    if (!cssPath || !filename) return;
-
-    // 检查是否是远程 CSS 文件
-    if (!cssPath.startsWith('./') && !cssPath.startsWith('../') && !cssPath.startsWith('/')) {
-      // 远程 CSS 文件，转换为动态加载
-      const cssUrl = resolveRemoteCssUrl(cssPath, depsInfo);
-      if (!cssUrl) {
-        throw this.createDependencyError(cssPath, filename, node);
-      }
-      this.transformToRemoteCSSLoader(node, cssPath, cssUrl);
-      return;
-    }
-
-    // 本地 CSS 文件处理
-    const normalizedCssPath = stripResourceQuery(cssPath);
-    let resolvedPath = normalizedCssPath;
-    if (cssPath.startsWith('./') || cssPath.startsWith('../')) {
-      resolvedPath = resolveRelativePath(filename, normalizedCssPath);
-    }
-
-    // 尝试不同的扩展名
-    const possiblePaths = [
-      resolvedPath,
-      `${resolvedPath}.css`,
-      resolvedPath.replace(/\.css$/, '') + '.css'
-    ];
-
-    let cssContent = '';
-
-    for (const path of possiblePaths) {
-      if (files?.[path]) {
-        cssContent = files[path];
-        logger.debug(`Found CSS file: ${cssPath} -> ${path}`);
-        break;
-      }
-    }
-
-    if (!cssContent) {
-      throw this.createDependencyError(cssPath, filename, node);
-    }
-
-    // 将本地 CSS 导入转换为动态样式注入
-    this.transformToLocalCSSLoader(node, cssPath, cssContent);
-  }
-
-  private transformToRemoteCSSLoader(node: ExtendedNode, cssPath: string, cssUrl = cssPath): void {
-    // 将远程 CSS 导入转换为统一资源加载器调用
-    node.type = 'ExpressionStatement';
-    node.expression = {
-      type: 'AwaitExpression',
-      argument: {
-        type: 'CallExpression',
-        callee: {
-          type: 'MemberExpression',
-          object: { type: 'Identifier', name: 'window' },
-          property: { type: 'Identifier', name: '__reactPreviewLoadStyle' }
-        },
-        arguments: [
-          { type: 'StringLiteral', value: cssUrl },
-          { type: 'StringLiteral', value: cssPath }
-        ]
-      },
-    } as unknown as ExtendedNode;
-
-    logger.debug('Transformed remote CSS import:', cssPath, '-> resource loader:', cssUrl);
-  }
-
-  private transformToLocalCSSLoader(node: ExtendedNode, cssPath: string, cssContent: string): void {
-    // 将本地 CSS 导入转换为统一资源加载器调用
-    node.type = 'ExpressionStatement';
-    node.expression = {
-      type: 'AwaitExpression',
-      argument: {
-        type: 'CallExpression',
-        callee: {
-          type: 'MemberExpression',
-          object: { type: 'Identifier', name: 'window' },
-          property: { type: 'Identifier', name: '__reactPreviewInjectStyle' }
-        },
-        arguments: [
-          { type: 'StringLiteral', value: cssPath },
-          { type: 'StringLiteral', value: cssContent }
-        ]
-      },
-    } as unknown as ExtendedNode;
-
-    logger.debug('Transformed local CSS import:', cssPath, '-> resource loader');
-  }
+  const url = resolveDependencyUrl(name, depsInfo ?? {}, { target: '' });
+  if (!url) throw dependencyError(node, filename);
+  return styleLoader(node, '__reactPreviewLoadStyle', [url, name]);
 }
 
-export class ASTProcessorManager {
-  private processors: ASTProcessor[] = [];
-
-  addProcessor(processor: ASTProcessor): void {
-    this.processors.push(processor);
+function annotateElement(node: JSXElement, filename: string, names: SourceAttributeNames) {
+  if (!node.loc) return;
+  // The element spans the closing tag too. Its opening tag alone does not.
+  const { start, end } = node.loc;
+  const attributes = node.openingElement.attributes;
+  const existing = new Set<string>();
+  for (const attr of attributes) {
+    if (attr.type === 'JSXAttribute' && attr.name.type === 'JSXIdentifier') {
+      existing.add(attr.name.name);
+    }
   }
-
-  processNode(node: Node, source: string, options: TransformOptions): void {
-    this.processors.forEach(processor => {
-      processor.process(node, source, options);
-    });
+  function add(name: string, value: number | string) {
+    if (!existing.has(name)) attributes.push(createJSXAttribute(name, String(value)));
   }
+  add(names.line, start.line);
+  add(names.column, start.column);
+  add(names.endLine, end.line);
+  add(names.endColumn, end.column);
+  add(names.file, filename);
+}
 
-  traverseAndProcess(code: string, source: string, options: TransformOptions): string {
-    // 先使用Babel解析代码并遍历AST，进行位置信息注入
+// Babel resolves imports while transforming JSX. Rspack handles JS imports itself.
+function previewPlugin(options: TransformOptions, imports: 'all' | 'css' | 'none') {
+  const names = resolveSourceAttributeNames(options.sourceAttributeNames);
+  const filename = getResolvedFilename(options.filename, options.files);
+  return () => ({
+    visitor: {
+      JSXElement({ node }: { node: JSXElement }) {
+        annotateElement(node, filename, names);
+      },
+      ImportDeclaration(path: { node: ImportDeclaration; replaceWith: (node: ExpressionStatement) => void }) {
+        if (imports === 'none') return;
+        const name = path.node.source.value.split(/[?#]/, 1)[0];
+        if (name.endsWith('.css')) {
+          path.replaceWith(resolveStyle(path.node, name, options));
+        } else if (imports === 'all') {
+          path.node.source.value = resolveImport(path.node, options);
+        }
+      }
+    }
+  });
+}
+
+export function transformModule(code: string, options: TransformOptions): string {
+  try {
     const result = transform(code, {
-      ast: true,
       retainLines: true,
+      filename: options.filename,
       presets: [
         ['react', { runtime: 'automatic', development: false }],
         ['typescript', { onlyRemoveTypeImports: false }]
       ],
-      filename: options.filename,
-      plugins: [
-        // 自定义插件，用于处理AST
-        () => ({
-          visitor: {
-            JSXOpeningElement: (path: { node: Node }) => {
-              const node = path.node;
-              this.processNode(node, source, options);
-            },
-            ImportDeclaration: (path: { node: Node }) => {
-              const node = path.node;
-              this.processNode(node, source, options);
-            },
-            JSXElement: (path: { node: Node }) => {
-              updateJSXElementEndPosition(path.node as ExtendedNode, options.sourceAttributeNames);
-            }
-          }
-        })
-      ]
+      plugins: [previewPlugin(options, 'all')]
     });
-
-    return result.code ?? '';
+    if (result?.code == null) throw new Error('Babel returned no output');
+    return result.code;
+  } catch (error) {
+    if (isPreviewDependencyError(error)) throw error;
+    throw new Error(`Failed to transform ${options.filename}: ${error}`, { cause: error });
   }
 }
 
 export function injectJSXSourceInfo(
   code: string,
-  options: Pick<TransformOptions, 'filename' | 'files' | 'sourceAttributeNames'>
+  options: TransformOptions,
+  imports: 'css' | 'none' = 'none'
 ): string {
   const result = transform(code, {
-    ast: true,
     retainLines: true,
     filename: options.filename,
     presets: [
@@ -251,143 +147,12 @@ export function injectJSXSourceInfo(
         onlyRemoveTypeImports: false
       }]
     ],
-    plugins: [
-      'syntax-jsx',
-      () => ({
-        visitor: {
-          JSXOpeningElement: (path: { node: Node }) => {
-            addJSXSourceInfoAttributes(path.node as ExtendedNode, options);
-          },
-          JSXElement: (path: { node: Node }) => {
-            updateJSXElementEndPosition(path.node as ExtendedNode, options.sourceAttributeNames);
-          }
-        }
-      })
-    ]
+    plugins: ['syntax-jsx', previewPlugin(options, imports)]
   });
 
-  return result.code ?? code;
+  return result?.code ?? code;
 }
 
-export function injectJSXSourceInfoAndCssImports(
-  code: string,
-  options: Pick<TransformOptions, 'filename' | 'files' | 'depsInfo' | 'sourceAttributeNames'>
-): string {
-  const cssImportProcessor = new ImportProcessor();
-  const result = transform(code, {
-    ast: true,
-    retainLines: true,
-    filename: options.filename,
-    presets: [
-      ['typescript', {
-        ignoreExtensions: true,
-        onlyRemoveTypeImports: false
-      }]
-    ],
-    plugins: [
-      'syntax-jsx',
-      () => ({
-        visitor: {
-          JSXOpeningElement: (path: { node: Node }) => {
-            addJSXSourceInfoAttributes(path.node as ExtendedNode, options);
-          },
-          ImportDeclaration: (path: { node: Node }) => {
-            const node = path.node as ExtendedNode;
-            if (node.source?.value && isCssImportPath(node.source.value)) {
-              cssImportProcessor.process(node, code, options);
-            }
-          },
-          JSXElement: (path: { node: Node }) => {
-            updateJSXElementEndPosition(path.node as ExtendedNode, options.sourceAttributeNames);
-          }
-        }
-      })
-    ]
-  });
-
-  return result.code ?? code;
-}
-
-function resolveRemoteCssUrl(cssPath: string, depsInfo?: Record<string, string>): string | undefined {
-  if (/^https?:\/\//i.test(cssPath) || cssPath.startsWith('//')) {
-    return cssPath;
-  }
-
-  return resolveDependencyUrl(cssPath, depsInfo ?? {}, { target: '', external: [] });
-}
-
-function isCssImportPath(importPath: string): boolean {
-  return stripResourceQuery(importPath).endsWith('.css');
-}
-
-function stripResourceQuery(importPath: string): string {
-  return importPath.split(/[?#]/, 1)[0] ?? importPath;
-}
-
-function addJSXSourceInfoAttributes(
-  node: ExtendedNode,
-  options: Pick<TransformOptions, 'filename' | 'files' | 'sourceAttributeNames'>
-): void {
-  const { filename, files } = options;
-  const attributes = resolveSourceAttributeNames(options.sourceAttributeNames);
-
-  if (!node.loc) return;
-
-  const line = node.loc.start.line;
-  const column = node.loc.start.column;
-
-  if (!node.attributes) {
-    node.attributes = [];
-  }
-
-  // 添加行号
-  if (!hasAttribute(node.attributes, attributes.line)) {
-    const lineAttr = createJSXAttribute(attributes.line, line.toString());
-    node.attributes.push(lineAttr);
-  }
-
-  // 添加列号
-  if (!hasAttribute(node.attributes, attributes.column)) {
-    const columnAttr = createJSXAttribute(attributes.column, column.toString());
-    node.attributes.push(columnAttr);
-  }
-
-  if (!hasAttribute(node.attributes, attributes.endLine)) {
-    const endLineAttr = createJSXAttribute(attributes.endLine, node.loc.end.line.toString());
-    node.attributes.push(endLineAttr);
-  }
-
-  if (!hasAttribute(node.attributes, attributes.endColumn)) {
-    const endColumnAttr = createJSXAttribute(attributes.endColumn, node.loc.end.column.toString());
-    node.attributes.push(endColumnAttr);
-  }
-
-  // 添加文件位置
-  if (!hasAttribute(node.attributes, attributes.file) && filename) {
-    const resolvedFilename = getResolvedFilename(filename, files);
-    const fileAttr = createJSXAttribute(attributes.file, resolvedFilename);
-    node.attributes.push(fileAttr);
-  }
-}
-
-function updateJSXElementEndPosition(node: ExtendedNode, sourceAttributeNames?: TransformOptions['sourceAttributeNames']): void {
-  const openingElement = node.openingElement;
-  const closingElement = node.closingElement;
-  const attributes = resolveSourceAttributeNames(sourceAttributeNames);
-
-  if (openingElement && closingElement && openingElement.loc && closingElement.loc) {
-    if (!openingElement.attributes) {
-      openingElement.attributes = [];
-    }
-
-    openingElement.attributes = openingElement.attributes.filter((attr) => {
-      const attrName = attr.name?.type === 'JSXIdentifier' ? attr.name.name : '';
-      return attrName !== attributes.endLine && attrName !== attributes.endColumn;
-    });
-
-    openingElement.attributes.push(
-      createJSXAttribute(attributes.endLine, closingElement.loc.end.line.toString()),
-      createJSXAttribute(attributes.endColumn, closingElement.loc.end.column.toString())
-    );
-  }
+export function injectJSXSourceInfoAndCssImports(code: string, options: TransformOptions): string {
+  return injectJSXSourceInfo(code, options, 'css');
 }

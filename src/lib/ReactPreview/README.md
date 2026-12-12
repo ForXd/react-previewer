@@ -5,9 +5,9 @@ The user-facing documentation is the repository [README](../../../README.md). Th
 The main flow is:
 
 1. `ReactPreviewer` accepts files, compiler configuration, callbacks and presentation slots.
-2. `PreviewFrame` schedules compilation and owns the current compile result.
-3. A compiler adapter returns entry and module blob URLs.
-4. `HTMLGenerator` writes the isolated iframe document and resource runtime.
+2. `usePreviewRuntime` schedules work. `CompilationSession` owns the adapter and result.
+3. A compiler adapter returns entry and module URLs, with optional import-map entries.
+4. `HTMLGenerator` assembles the iframe document. `PreviewFrame` installs it.
 5. iframe messages update status, errors, routes and source selection.
 
 Keep these seams narrow:
@@ -24,4 +24,5 @@ npm test
 npm run lint
 npm run build:lib
 npm run build:page
+npm run test:performance
 ```

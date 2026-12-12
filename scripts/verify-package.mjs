@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { npm, packPackage } from './pack-package.mjs';
 
-const { values } = parseArgs({ options: { tarball: { type: 'string' }, react: { type: 'string', default: '19.2.8' } } });
+const { values } = parseArgs({ options: { tarball: { type: 'string' }, react: { type: 'string', default: '19.3.1' } } });
 assert.match(values.react, /^(18|19)\.\d+\.\d+$/);
 const tarball = values.tarball ? path.resolve(values.tarball) : packPackage();
 const consumer = mkdtempSync(path.join(tmpdir(), 'react-previewer-consumer-'));

@@ -1,18 +1,52 @@
-import { lazy, Suspense } from 'react';
+import { memo, useEffect, useState } from 'react';
+import type { MonacoCodeEditor, MonacoCodeEditorProps } from '../MonacoCodeEditor';
 import type { ErrorInfo, SourceInfo } from '../../lib/ReactPreview';
 import type { DemoDefinition } from '../demoCatalog';
 import type { PreviewSkin } from '../workbenchConfig';
 import { TabList } from './TabList';
 import { Icon } from './Icon';
 
-const MonacoCodeEditor = lazy(() =>
-  import('../MonacoCodeEditor').then((module) => ({
-    default: module.MonacoCodeEditor
-  }))
-);
+// Give the preview the first network and CPU budget. A slow dependency must
+// never prevent the full editor from loading.
+const EDITOR_LOAD_DEADLINE_MS = 500;
+
+function ProgressiveEditor({
+  previewSettled,
+  ...props
+}: MonacoCodeEditorProps & { previewSettled: boolean }) {
+  const [Editor, setEditor] = useState<typeof MonacoCodeEditor>();
+  const [hasFocus, setHasFocus] = useState(false);
+
+  useEffect(() => {
+    if (Editor) return;
+    const timer = window.setTimeout(() => {
+      import('../MonacoCodeEditor')
+        .then(({ MonacoCodeEditor }) => setEditor(() => MonacoCodeEditor))
+        .catch((error) => console.warn('Monaco failed to load', error));
+    }, previewSettled ? 0 : EDITOR_LOAD_DEADLINE_MS);
+    return () => window.clearTimeout(timer);
+  }, [Editor, previewSettled]);
+
+  // Never replace a focused control mid-keystroke, selection or IME session.
+  if (Editor && !hasFocus) return <Editor {...props} />;
+  return (
+    <textarea
+      className="code-editor-input"
+      aria-label="代码编辑器"
+      value={props.value}
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      onChange={(event) => props.onChange(event.target.value)}
+      onFocus={() => setHasFocus(true)}
+      onBlur={() => setHasFocus(false)}
+    />
+  );
+}
 
 interface CodeWorkspaceProps {
   demo: DemoDefinition;
+  previewSettled: boolean;
   files: Record<string, string>;
   activeFile: string;
   error: ErrorInfo | null;
@@ -22,8 +56,9 @@ interface CodeWorkspaceProps {
   onChange: (value: string) => void;
 }
 
-export function CodeWorkspace({
+export const CodeWorkspace = memo(function CodeWorkspace({
   demo,
+  previewSettled,
   files,
   activeFile,
   error,
@@ -66,19 +101,16 @@ export function CodeWorkspace({
         role="tabpanel"
         aria-labelledby={`code-file-tab-${Object.keys(files).indexOf(activeFile)}`}
       >
-        <Suspense
-          fallback={<div className="code-editor-loading">正在载入编辑器…</div>}
-        >
-          <MonacoCodeEditor
-            demoId={demo.id}
-            fileName={activeFile}
-            value={files[activeFile] ?? ''}
-            error={error}
-            onChange={onChange}
-            theme={skin === 'paper' ? 'vs' : 'vs-dark'}
-            sourceInfo={sourceInfo}
-          />
-        </Suspense>
+        <ProgressiveEditor
+          previewSettled={previewSettled}
+          demoId={demo.id}
+          fileName={activeFile}
+          value={files[activeFile] ?? ''}
+          error={error}
+          onChange={onChange}
+          theme={skin === 'paper' ? 'vs' : 'vs-dark'}
+          sourceInfo={sourceInfo}
+        />
       </div>
       <footer className="code-workspace__footer">
         <span>
@@ -95,4 +127,4 @@ export function CodeWorkspace({
       </footer>
     </section>
   );
-}
+});

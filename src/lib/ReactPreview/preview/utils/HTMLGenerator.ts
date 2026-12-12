@@ -1,5 +1,10 @@
 import { COMPONENT_LIBRARY_STYLE, TRANSFORM_OPTIONS, getPreviewDependencies } from '../constant';
-import { generateDynamicDependencyLoader, transformDepsToEsmLinks, generateImportMapScript } from '../DependencyResolver';
+import {
+  generateImportMapScript,
+  generateResolvedDependencyLoader,
+  scriptJSON,
+  transformDepsToEsmLinks
+} from '../DependencyResolver';
 import {
   createSourceAttributeSelector,
   resolveSourceAttributeNames,
@@ -7,10 +12,11 @@ import {
 } from '../sourceAttributes';
 
 export class HTMLGenerator {
-  private cache = new Map<string, {
+  private cache?: {
+    key: string;
+    imports: Record<string, string>;
     dynamicLoaderScript: string;
-    importMapScript: string;
-  }>();
+  };
 
   generatePreviewHTML(
     entryUrl: string,
@@ -18,27 +24,24 @@ export class HTMLGenerator {
     dependencyStyles: Record<string, string | string[]> = {},
     initialPath = '/',
     sourceAttributeNames?: SourceAttributeNameOverrides,
-    enableTailwind = false
+    enableTailwind = false,
+    moduleImports?: Record<string, string>
   ): string {
     // 合并默认依赖和传入的依赖
     const allDeps = getPreviewDependencies(depsInfo);
     const styleResources = this.resolveStyleResources(allDeps, dependencyStyles);
     const cacheKey = JSON.stringify({ allDeps, styleResources, enableTailwind });
-    let cached = this.cache.get(cacheKey);
-
-    if (!cached) {
-      const dynamicLoaderScript = generateDynamicDependencyLoader(
-        allDeps,
-        TRANSFORM_OPTIONS,
-        styleResources,
-        enableTailwind
-      );
-      const result = transformDepsToEsmLinks(allDeps, TRANSFORM_OPTIONS);
-      const importMapScript = generateImportMapScript(result.importMap.imports);
-      cached = { dynamicLoaderScript, importMapScript };
-      this.cache.set(cacheKey, cached);
+    if (this.cache?.key !== cacheKey) {
+      const { dependencies, importMap } = transformDepsToEsmLinks(allDeps, TRANSFORM_OPTIONS);
+      this.cache = {
+        key: cacheKey,
+        imports: importMap.imports,
+        dynamicLoaderScript: generateResolvedDependencyLoader(dependencies, styleResources, enableTailwind)
+      };
     }
-    
+
+    // Blob URLs belong to one compilation and must never enter the dependency cache.
+    const importMapScript = generateImportMapScript({ ...this.cache.imports, ...moduleImports });
     return `
       <!DOCTYPE html>
       <html lang="en">
@@ -49,13 +52,16 @@ export class HTMLGenerator {
         <style>
           ${this.getBaseStyles()}
         </style>
-        ${cached.importMapScript}
+        ${importMapScript}
       </head>
       <body>
         <div id="root"></div>
         <script type="module">
-          ${cached.dynamicLoaderScript}
-          ${this.getPreviewScript(entryUrl, initialPath, sourceAttributeNames)}
+          ${this.cache.dynamicLoaderScript}
+          ${this.getRouteScript(initialPath)}
+          ${this.getMessageScript()}
+          ${this.getInspectionScript(sourceAttributeNames)}
+          ${this.getRenderScript(entryUrl)}
         </script>
       </body>
       </html>
@@ -79,29 +85,8 @@ export class HTMLGenerator {
         outline-offset: 2px !important;
         background-color: rgba(0, 122, 204, 0.1) !important;
       }
-      .inspect-mode {
+      .inspect-mode, .inspect-mode * {
         cursor: crosshair !important;
-      }
-      .inspect-mode * {
-        cursor: crosshair !important;
-      }
-      .inspect-clickable {
-        position: relative;
-      }
-      .inspect-clickable::after {
-        content: '';
-        position: absolute;
-        top: -2px;
-        left: -2px;
-        right: -2px;
-        bottom: -2px;
-        border: 2px solid transparent;
-        pointer-events: none;
-        transition: border-color 0.2s ease;
-      }
-      .inspect-clickable:hover::after {
-        border-color: #007acc;
-        background-color: rgba(0, 122, 204, 0.05);
       }
     `;
   }
@@ -126,18 +111,9 @@ export class HTMLGenerator {
       });
   }
 
-  private getPreviewScript(
-    entryUrl: string,
-    initialPath: string,
-    sourceAttributeNames?: SourceAttributeNameOverrides
-  ): string {
-    const sourceAttributes = resolveSourceAttributeNames(sourceAttributeNames);
-    const sourceAttributeSelector = createSourceAttributeSelector(sourceAttributeNames);
-
+  private getRouteScript(initialPath: string): string {
     return `
-      const configuredInitialPath = ${JSON.stringify(initialPath || '/')};
-      const sourceAttributes = ${JSON.stringify(sourceAttributes)};
-      const sourceAttributeSelector = ${JSON.stringify(sourceAttributeSelector)};
+      const configuredInitialPath = ${scriptJSON(initialPath || '/')};
 
       function normalizePreviewPath(value) {
         const fallback = window.location.pathname + window.location.search + window.location.hash;
@@ -170,11 +146,12 @@ export class HTMLGenerator {
         };
       }
 
+      let lastPostedPath;
       function postRouteChange() {
-        window.parent.postMessage({
-          type: 'route-change',
-          data: getRouteState()
-        }, '*');
+        const data = getRouteState();
+        if (data.href === lastPostedPath) return;
+        lastPostedPath = data.href;
+        window.parent.postMessage({ type: 'route-change', data }, '*');
       }
 
       function applyPreviewRoute(nextPath, mode = 'push') {
@@ -189,7 +166,6 @@ export class HTMLGenerator {
           const method = mode === 'replace' ? 'replaceState' : 'pushState';
           window.history[method](window.history.state, '', normalizedPath);
           window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
-          postRouteChange();
         } catch (error) {
           console.warn('Failed to update preview route:', error);
         }
@@ -218,97 +194,63 @@ export class HTMLGenerator {
       installRouteSync();
       applyPreviewRoute(configuredInitialPath, 'replace');
 
-      // 等待依赖加载完成后再渲染应用
-      async function renderApp() {
-        try {
-          window.parent.postMessage({
-            type: 'resource-status',
-            data: {
-              phase: 'rendering',
-              resourceTotal: dynamicDependencyLoader?.totalCount || 0,
-              resourceLoaded: dynamicDependencyLoader?.loadedCount || 0,
-              resourceProgress: dynamicDependencyLoader?.totalCount
-                ? Math.round((dynamicDependencyLoader.loadedCount / dynamicDependencyLoader.totalCount) * 100)
-                : 100
-            }
-          }, '*');
+      window.addEventListener('message', (event) => {
+        if (event.data?.type === 'navigate-preview') {
+          applyPreviewRoute(event.data.path, event.data.replace ? 'replace' : 'push');
+        }
+      });
+    `;
+  }
 
-          // 现在导入依赖并渲染应用
-          let React, createRoot, App;
-          
-          // 使用动态依赖加载器提供的 URL 导入依赖
-          if (typeof dynamicDependencyLoader !== 'undefined') {
-            const reactDep = dynamicDependencyLoader.dependencies.get('react');
-            const reactDomDep = dynamicDependencyLoader.dependencies.get('react-dom/client');
-            
-            if (reactDep && reactDomDep) {
-              React = await dynamicDependencyLoader.loadModule('react', reactDep.url);
-              const reactDom = await dynamicDependencyLoader.loadModule('react-dom/client', reactDomDep.url);
-              createRoot = reactDom.createRoot;
-            } else {
-              // 回退到默认导入
-              React = await import('react');
-              const reactDom = await import('react-dom/client');
-              createRoot = reactDom.createRoot;
-            }
-          } else {
-            // 回退到默认导入
-            React = await import('react');
-            const reactDom = await import('react-dom/client');
-            createRoot = reactDom.createRoot;
-          }
-          
-          window.React = React;
-          App = await import('${entryUrl}');
-          
-          const root = createRoot(document.getElementById('root'), {
-            // React 19 reports render errors through this callback instead of
-            // rethrowing them. React 18 uses the window error listener below.
-            onUncaughtError: (error) => sendMessage('runtime-error', {
-              message: error?.message || String(error),
-              stack: error?.stack
-            })
-          });
-          root.render(React.createElement(App.default));
-          
-          setTimeout(() => {
-            addInspectStyles();
-            
-            // iframe 加载完成后，主动请求当前的检查模式状态
-            window.parent.postMessage({
-              type: 'request-inspect-state'
-            }, '*');
+  private getRenderScript(entryUrl: string): string {
+    return `
+      async function renderApp() {
+        await dependenciesReady;
+        const loader = dynamicDependencyLoader;
+        if (loader.hasBlockingErrors()) return;
+        window.parent.postMessage({
+          type: 'resource-status',
+          data: { phase: 'rendering', ...loader.progress() }
+        }, '*');
+
+        const React = loader.dependencies.get('react').module;
+        const { createRoot } = loader.dependencies.get('react-dom/client').module;
+        window.React = React;
+        const App = await import(${scriptJSON(entryUrl)});
+
+        // Commit also runs in hidden iframes. A timer can fire before a suspended
+        // render, and requestAnimationFrame may never run on an inactive tab.
+        function PreviewRoot() {
+          React.useLayoutEffect(() => {
+            window.parent.postMessage({ type: 'request-inspect-state' }, '*');
             window.parent.postMessage({
               type: 'preview-ready',
-              data: {
-                phase: 'ready',
-                resourceTotal: dynamicDependencyLoader?.totalCount || 0,
-                resourceLoaded: dynamicDependencyLoader?.loadedCount || 0,
-                resourceProgress: 100
-              }
+              data: { phase: 'ready', ...loader.progress() }
             }, '*');
-          }, 100);
-        } catch (error) {
-          sendMessage('runtime-error', {
-            message: error.message,
-            stack: error.stack
-          });
+          }, []);
+          return React.createElement(App.default);
         }
+
+        const root = createRoot(document.getElementById('root'), {
+          // React 18 uses the window error listener, React 19 this callback.
+          onUncaughtError: reportRuntimeError
+        });
+        root.render(React.createElement(PreviewRoot));
       }
-      
-      // 监听依赖就绪事件
-      window.addEventListener('dependencies-ready', () => {
-        if (dynamicDependencyLoader.hasBlockingErrors()) {
-          return;
-        }
-        renderApp();
-      });
-      
-      // 如果没有依赖加载器或没有依赖，直接渲染
-      if (typeof dynamicDependencyLoader === 'undefined' || dynamicDependencyLoader.totalCount === 0) {
-        renderApp();
+
+      renderApp().catch(reportRuntimeError);
+    `;
+  }
+
+  private getMessageScript(): string {
+    return `
+      function reportRuntimeError(error) {
+        window.parent.postMessage({
+          type: 'runtime-error',
+          data: { message: error?.message || String(error), stack: error?.stack }
+        }, '*');
       }
-      
+
       // 错误处理
       window.addEventListener('error', (event) => {
         // 只传递可序列化的数据
@@ -361,89 +303,42 @@ export class HTMLGenerator {
         };
       });
 
-      // 检查模式相关功能
+    `;
+  }
+
+  private getInspectionScript(sourceAttributeNames?: SourceAttributeNameOverrides): string {
+    return `
+      const sourceAttributes = ${scriptJSON(resolveSourceAttributeNames(sourceAttributeNames))};
+      const sourceAttributeSelector = ${scriptJSON(createSourceAttributeSelector(sourceAttributeNames))};
       let isInspecting = false;
       let currentHighlight = null;
 
-      function addInspectStyles() {
-        const elements = document.querySelectorAll(sourceAttributeSelector);
-        elements.forEach(el => {
-          if (isInspecting) {
-            el.classList.add('inspect-clickable');
-          } else {
-            el.classList.remove('inspect-clickable');
-          }
-        });
-      }
-
-      // 安全的消息发送函数
-      function sendMessage(type, data) {
-        try {
-          // 确保数据是可序列化的
-          const serializedData = JSON.parse(JSON.stringify(data));
-          window.parent.postMessage({
-            type: type,
-            data: serializedData
-          }, '*');
-        } catch (error) {
-          console.error('Failed to send message:', error);
-          // 发送简化的错误信息
-          window.parent.postMessage({
-            type: 'runtime-error',
-            data: {
-              message: 'Failed to serialize message data: ' + error.message
-            }
-          }, '*');
-        }
+      // Event delegation also covers elements inserted after inspection starts.
+      function highlight(target) {
+        if (target === currentHighlight) return;
+        currentHighlight?.classList.remove('inspect-highlight');
+        currentHighlight = target;
+        target?.classList.add('inspect-highlight');
       }
 
       window.addEventListener('message', (event) => {
-        if (event.data.type === 'toggle-inspect') {
-          isInspecting = event.data.enabled;
-          document.body.classList.toggle('inspect-mode', isInspecting);
-          
-          if (!isInspecting && currentHighlight) {
-            currentHighlight.classList.remove('inspect-highlight');
-            currentHighlight = null;
-          }
-          
-          addInspectStyles();
-          return;
-        }
-
-        if (event.data.type === 'navigate-preview') {
-          applyPreviewRoute(event.data.path, event.data.replace ? 'replace' : 'push');
-        }
+        if (event.data?.type !== 'toggle-inspect' || isInspecting === event.data.enabled) return;
+        isInspecting = event.data.enabled;
+        document.body.classList.toggle('inspect-mode', isInspecting);
+        if (!isInspecting) highlight(null);
       });
 
       document.addEventListener('mouseover', (event) => {
-        if (!isInspecting) return;
-        
-        const target = event.target.closest(sourceAttributeSelector);
-        if (!target) return;
-        
-        if (currentHighlight && currentHighlight !== target) {
-          currentHighlight.classList.remove('inspect-highlight');
-        }
-        
-        target.classList.add('inspect-highlight');
-        currentHighlight = target;
+        if (isInspecting) highlight(event.target.closest?.(sourceAttributeSelector));
       });
-
       document.addEventListener('mouseout', (event) => {
-        if (!isInspecting) return;
-        
-        const target = event.target.closest(sourceAttributeSelector);
-        if (target && currentHighlight === target) {
-          target.classList.remove('inspect-highlight');
-          currentHighlight = null;
-        }
+        if (isInspecting && !event.relatedTarget) highlight(null);
       });
 
       // 捕获阶段，无条件拦截所有点击，并主动处理源码元素点击
       document.addEventListener('click', (event) => {
         if (isInspecting) {
-          const target = event.target.closest(sourceAttributeSelector);
+          const target = event.target.closest?.(sourceAttributeSelector);
           if (target) {
             // 主动处理 element-click 逻辑
             const startLine = target.getAttribute(sourceAttributes.line);
@@ -461,7 +356,7 @@ export class HTMLGenerator {
                 x: Number(event.clientX),
                 y: Number(event.clientY)
               };
-              sendMessage('element-click', clickData);
+              window.parent.postMessage({ type: 'element-click', data: clickData }, '*');
             }
           }
           event.preventDefault();

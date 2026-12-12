@@ -17,7 +17,6 @@
   border-radius: 10px;
   background: var(--demo-panel);
   box-shadow: 0 8px 24px rgb(24 36 58 / 7%);
-  transition: width 220ms ease;
 }
 .browser-shell__bar {
   display: grid;
@@ -121,6 +120,7 @@
   border: 1px solid var(--demo-line);
   border-radius: 10px;
   box-shadow: 0 12px 40px #00000024;
+  animation: workbench-reveal 150ms ease-out;
 }
 .inspector-panel header {
   display: flex;

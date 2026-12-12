@@ -123,6 +123,10 @@ export default function DemoWorkbench() {
             >
               <CodeWorkspace
                 demo={demo}
+                previewSettled={
+                  workspace.status?.phase === 'ready' ||
+                  workspace.status?.phase === 'error'
+                }
                 files={workspace.files}
                 activeFile={workspace.activeFile}
                 error={workspace.status?.error ?? null}
@@ -162,7 +166,7 @@ export default function DemoWorkbench() {
                   isInspecting,
                   iframeTitle: `${demo.title} preview`,
                   onElementClick: workspace.setSourceInfo,
-                  onRouteChange: (route) => workspace.navigate(route.href),
+                  onRouteChange: workspace.receiveRoute,
                   onStatusChange: workspace.receiveStatus
                 }}
               />

@@ -1,4 +1,3 @@
-import { injectJSXSourceInfoAndCssImports } from '../../compiler/ast/processors';
 import { getPreviewDependencies, TRANSFORM_OPTIONS } from '../constant';
 import { parsePackagePath, resolveDependencyUrl, transformDepsToEsmLinks } from '../DependencyResolver';
 import type {
@@ -182,10 +181,13 @@ export async function compileRspackBrowserProject(
   options: RspackBrowserCompileOptions = {},
   rspackBrowserModule?: RspackBrowserModule
 ): Promise<RspackBrowserProjectResult> {
-  const rspackModule = rspackBrowserModule ?? await loadRspackBrowserModule();
   const outputFileName = options.outputFileName ?? DEFAULT_OUTPUT_FILE;
   const sourceAttributeNames = input.sourceAttributeNames ?? options.sourceAttributeNames;
-  const projectFiles = createProjectFiles(input.files, sourceAttributeNames, input.depsInfo);
+  // Start the WASM runtime and prepare JSX concurrently, in the compiling realm.
+  const [rspackModule, projectFiles] = await Promise.all([
+    rspackBrowserModule ?? loadRspackBrowserModule(),
+    createProjectFiles(input.files, sourceAttributeNames, input.depsInfo)
+  ]);
   const volume = rspackModule.builtinMemFs.volume;
   volume.reset?.();
   volume.fromJSON(projectFiles, '/');
@@ -320,18 +322,23 @@ export function createRspackBrowserConfig(
   };
 }
 
-function createProjectFiles(
+async function createProjectFiles(
   files: Record<string, string>,
   sourceAttributeNames?: RspackBrowserCompileOptions['sourceAttributeNames'],
   depsInfo?: Record<string, string>
-): Record<string, string> {
+): Promise<Record<string, string>> {
+  // Keep Babel out of the host worker adapter and non-JSX projects.
+  const entries = Object.entries(files);
+  const inject = entries.some(([name]) => isJSXSourceFile(name))
+    ? (await import('../../compiler/ast/processors')).injectJSXSourceInfoAndCssImports
+    : undefined;
   const projectFiles: Record<string, string> = {
     '/package.json': JSON.stringify({ type: 'module' })
   };
 
-  for (const [fileName, content] of Object.entries(files)) {
-    projectFiles[toProjectPath(fileName)] = isJSXSourceFile(fileName)
-      ? injectJSXSourceInfoAndCssImports(content, {
+  for (const [fileName, content] of entries) {
+    projectFiles[toProjectPath(fileName)] = inject && isJSXSourceFile(fileName)
+      ? inject(content, {
         filename: fileName,
         files,
         depsInfo,
@@ -518,10 +525,10 @@ function createDefaultRspackWorker(): Worker {
   });
 }
 
-async function loadRspackBrowserModule(): Promise<RspackBrowserModule> {
+function loadRspackBrowserModule(): Promise<RspackBrowserModule> {
   if (globalThis.crossOriginIsolated === false) {
     throw new Error(CROSS_ORIGIN_ISOLATION_ERROR);
   }
 
-  return await import('@rspack/browser') as RspackBrowserModule;
+  return import('@rspack/browser') as Promise<RspackBrowserModule>;
 }

@@ -1,3 +1,4 @@
+import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   ReactPreviewer,
   type ReactPreviewerProps,
@@ -10,6 +11,8 @@ import {
   type ViewportName
 } from '../workbenchConfig';
 import { Icon } from './Icon';
+
+const MemoPreview = memo(ReactPreviewer);
 
 interface PreviewWorkspaceProps {
   previewProps: ReactPreviewerProps;
@@ -26,9 +29,39 @@ interface PreviewWorkspaceProps {
 
 export function PreviewWorkspace(props: PreviewWorkspaceProps) {
   const viewport = viewports[props.viewport];
+  const shell = useRef<HTMLDivElement>(null);
+  const classNames = useMemo(
+    () => ({
+      root: `demo-runtime demo-runtime--${props.skin}`,
+      loading: 'demo-runtime__loading',
+      error: 'demo-runtime__error',
+      iframe: 'demo-runtime__iframe'
+    }),
+    [props.skin]
+  );
+
+  // Resize once. Animating width forces the iframe to reflow on every frame.
+  useLayoutEffect(() => {
+    const element = shell.current;
+    if (
+      !element?.animate ||
+      element.closest('[hidden]') ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) return;
+    const motion = element.animate(
+      [
+        { opacity: 0.8, transform: 'translateY(4px)' },
+        { opacity: 1, transform: 'none' }
+      ],
+      { duration: 160, easing: 'ease-out' }
+    );
+    return () => motion.cancel();
+  }, [viewport]);
+
   return (
     <div className={`preview-stage preview-stage--${props.skin}`}>
       <div
+        ref={shell}
         className="browser-shell"
         style={{ width: viewport.width, maxWidth: '100%' }}
       >
@@ -62,15 +95,10 @@ export function PreviewWorkspace(props: PreviewWorkspaceProps) {
           </span>
         </div>
         <div className="browser-shell__runtime">
-          <ReactPreviewer
+          <MemoPreview
             {...props.previewProps}
             key={props.runtimeKey}
-            classNames={{
-              root: `demo-runtime demo-runtime--${props.skin}`,
-              loading: 'demo-runtime__loading',
-              error: 'demo-runtime__error',
-              iframe: 'demo-runtime__iframe'
-            }}
+            classNames={classNames}
           />
         </div>
       </div>

@@ -24,7 +24,7 @@
 `validate.yml` 同时支持 PR 和被其他工作流调用：
 
 1. Node 24 / React 19 和 Node 22 / React 18 各运行源代码验证。Node 24 负责生成唯一的发布候选包。
-2. 构建 demo 后检查 `page/` 是否与 Git 中的文件一致。只有 `main` 才上传 Pages artifact。
+2. 构建 demo 后检查 `page/` 是否与 Git 中的文件一致，并用 Chrome 检查默认预览的性能预算。只有 `main` 才上传 Pages artifact。
 3. 四组 Node 22/24 × React 18/19 消费者从 npm tarball 安装，验证包名导入、公共类型、CSS、worker 和 ESM/CJS 渲染。
 4. 固定的 `Required checks` 汇总所有任务结果，失败、取消或跳过都不能当成成功。
 
@@ -44,6 +44,15 @@
 - 重试已经发布的版本时，GitHub Release 使用 npm 记录的原始 `gitHead`，避免错误地关联到之后的主干合并提交。
 - 认证失败时检查 Trusted Publisher 的仓库、工作流文件名、直接 publish 权限和 OIDC。版本已上传时不要为了重试而重复递增版本；修复问题后重跑工作流。
 - npmjs.com、GitHub Packages、GitHub Release、GitHub Pages 分别承担包分发、另一套包 registry、版本记录和静态示例站点职责，详见 README。
+
+## 性能回归
+
+修改预览加载、编译或工作台交互后，先执行 `npm run build:page`，再执行 `npm run test:performance`。脚本使用本机 Chrome，其他 Chromium 安装可通过 `CHROME_PATH` 指定可执行文件。CI 在 Node 24 上运行同一项检查。
+
+- 在本地生产构建上创建 5 个独立浏览器上下文，视口 1440 × 900，不限速。导航后立即切到预览，等待默认多文件示例的标题完成布局、状态就绪、iframe 不透明，再等一帧。5 次中位数必须低于 1000 ms，默认示例不得请求外部 HTTP 资源。
+- 依次切换手机、平板、响应式和两种主题，记录帧间隔 P95 并检查 iframe 是否保持原实例。帧间隔受设备与刷新率影响，作为诊断数据报告。
+- PR 中记录测量环境、样本和中位数。状态栏的编译耗时不包含后续 iframe 加载和绘制。远程 CDN、部署站点、显式 React 版本和 Rspack 冷启动要单独报告。
+- 更新 React 时同时核对默认依赖、工作流、消费者版本和 React 18 兼容测试。升级编译器时检查中断启动、错误恢复、循环引用、CSS 失效和 Blob URL 回收。
 
 ## 维护验证
 

@@ -33,6 +33,7 @@ export interface ReactPreviewerProps {
   onElementClick?: (sourceInfo: SourceInfo) => void;
   onRouteChange?: (route: PreviewRouteState) => void;
   loggerConfig?: Partial<LoggerConfig>;
+  /** Debounce edits in milliseconds. Mounting or switching compilers starts immediately. */
   compileDelay?: number;
   enableTailwind?: boolean;
   isInspecting?: boolean;

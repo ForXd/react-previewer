@@ -42,8 +42,9 @@ export class CompilationSession {
           await previousCompiler?.cleanup?.();
           if (!isCurrent()) return null;
           this.compiler = createPreviewCompiler(config);
-          this.compilerKey = key;
+          // Retry failed startup. A later source error should keep the warm worker.
           await this.compiler.initialize?.();
+          this.compilerKey = key;
         }
         if (!isCurrent()) return null;
         const compiler = this.compiler;
@@ -61,8 +62,6 @@ export class CompilationSession {
         }
       })
       .catch((error: unknown) => {
-        // Retry failed initialization even when that request became obsolete.
-        this.compilerKey = undefined;
         if (!isCurrent()) return null;
         throw error;
       });

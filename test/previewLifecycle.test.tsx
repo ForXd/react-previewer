@@ -2,7 +2,11 @@
 import { StrictMode } from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ReactPreviewer, type PreviewStatus } from '../src/lib/ReactPreview';
+import {
+  ReactPreviewer,
+  type PreviewCompiler,
+  type PreviewStatus
+} from '../src/lib/ReactPreview';
 
 const files = { 'App.tsx': 'export default () => <main>Hello</main>' };
 const result = () => ({
@@ -12,6 +16,19 @@ const result = () => ({
   cleanup: vi.fn()
 });
 const iframe = () => screen.getByTitle('React preview') as HTMLIFrameElement;
+// Compiler completion precedes document installation. In jsdom, the root
+// written by PreviewFrame is the first observable sign that messages are accepted.
+function waitForDocument(previous?: HTMLIFrameElement) {
+  return waitFor(() => {
+    const frame = iframe();
+    expect(frame).not.toBe(previous);
+    expect(frame.contentDocument?.getElementById('root')).toBeTruthy();
+    return frame;
+  });
+}
+async function advance(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
 function post(
   type: string,
   data: unknown = {},
@@ -23,9 +40,94 @@ function post(
     )
   );
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('ReactPreviewer lifecycle through the public interface', () => {
+  it.each([
+    { compileDelay: undefined, delay: 120 },
+    { compileDelay: 75, delay: 75 }
+  ])('starts immediately and debounces edits for $delay ms', async ({ compileDelay, delay }) => {
+    vi.useFakeTimers();
+    const compiler = { compile: vi.fn(async () => result()) };
+    const preview = (source: string) => (
+      <ReactPreviewer
+        files={{ 'App.tsx': source }}
+        compiler={compiler}
+        compileDelay={compileDelay}
+      />
+    );
+    const { rerender } = render(preview('initial'));
+    await advance(0);
+    expect(compiler.compile).toHaveBeenCalledOnce();
+
+    rerender(preview('intermediate'));
+    await advance(delay - 1);
+    expect(compiler.compile).toHaveBeenCalledOnce();
+    rerender(preview('latest'));
+    await advance(delay - 1);
+    expect(compiler.compile).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(compiler.compile).toHaveBeenCalledTimes(2);
+    expect(compiler.compile).toHaveBeenLastCalledWith(
+      expect.objectContaining({ files: { 'App.tsx': 'latest' } })
+    );
+  });
+
+  it('does not debounce explicit compiler switches', async () => {
+    vi.useFakeTimers();
+    const first = { compile: vi.fn(async () => result()) };
+    const second = { compile: vi.fn(async () => result()) };
+    const { rerender } = render(<ReactPreviewer files={files} compiler={first} />);
+    await advance(0);
+    rerender(<ReactPreviewer files={files} compiler={second} />);
+    await advance(0);
+    expect(first.compile).toHaveBeenCalledOnce();
+    expect(second.compile).toHaveBeenCalledOnce();
+  });
+
+  it('discards an obsolete result as soon as the user edits, before debounce expires', async () => {
+    vi.useFakeTimers();
+    const obsolete = result();
+    const pending = Promise.withResolvers<typeof obsolete>();
+    const compile = vi.fn<PreviewCompiler['compile']>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(result());
+    const compiler = { compile };
+    const onStatusChange = vi.fn();
+    const preview = (source: string) => (
+      <ReactPreviewer
+        files={{ 'App.tsx': source }}
+        compiler={compiler}
+        compileDelay={50}
+        depsInfo={{ react: '19.3.1' }}
+        onStatusChange={onStatusChange}
+      />
+    );
+    const { rerender } = render(preview('initial'));
+    const placeholder = iframe();
+    await advance(0);
+    expect(compile).toHaveBeenCalledOnce();
+
+    rerender(preview('latest'));
+    onStatusChange.mockClear();
+    pending.resolve(obsolete);
+    await advance(49);
+    expect(obsolete.cleanup).toHaveBeenCalledOnce();
+    expect(compile).toHaveBeenCalledOnce();
+    expect(onStatusChange).not.toHaveBeenCalled();
+    expect(iframe()).toBe(placeholder);
+
+    await advance(1);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(iframe()).not.toBe(placeholder);
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ phase: 'loading-js' })
+    );
+  });
+
   it('does not recompile for equivalent files, callback, style, route or inspection updates', async () => {
     const compiler = { compile: vi.fn(async () => result()) };
     const firstCallback = vi.fn();
@@ -38,8 +140,7 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
         onStatusChange={firstCallback}
       />
     );
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
-    const frame = iframe();
+    const frame = await waitForDocument();
     rerender(
       <ReactPreviewer
         files={{ ...files }}
@@ -68,11 +169,13 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
     const { rerender } = render(
       <ReactPreviewer files={files} compiler={first} compileDelay={0} />
     );
-    await waitFor(() => expect(first.compile).toHaveBeenCalledOnce());
+    const firstFrame = await waitForDocument();
+    expect(first.compile).toHaveBeenCalledOnce();
     rerender(
       <ReactPreviewer files={files} compiler={second} compileDelay={0} />
     );
-    await waitFor(() => expect(second.compile).toHaveBeenCalledOnce());
+    await waitForDocument(firstFrame);
+    expect(second.compile).toHaveBeenCalledOnce();
   });
 
   it('keeps errors authoritative over late ready/resource messages and recovers on edit', async () => {
@@ -86,7 +189,7 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
         onStatusChange={onStatusChange}
       />
     );
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
+    await waitForDocument();
     post('runtime-error', { message: 'render failed' });
     post('preview-ready');
     post('resource-status', { phase: 'loading-css' });
@@ -94,7 +197,8 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
     expect(onStatusChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ phase: 'error', isLoading: false })
     );
-    const staleWindow = iframe().contentWindow;
+    const staleFrame = iframe();
+    const staleWindow = staleFrame.contentWindow;
     rerender(
       <ReactPreviewer
         files={{ 'App.tsx': 'export default () => null' }}
@@ -104,7 +208,8 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
       />
     );
     post('runtime-error', { message: 'old frame failed' }, staleWindow);
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledTimes(2));
+    await waitForDocument(staleFrame);
+    expect(compiler.compile).toHaveBeenCalledTimes(2);
     post('preview-ready');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(onStatusChange).toHaveBeenLastCalledWith(
@@ -125,7 +230,7 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
         onRouteChange={onRouteChange}
       />
     );
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
+    await waitForDocument();
     post('runtime-error', { message: 'foreign error' }, window);
     act(() =>
       window.dispatchEvent(
@@ -157,7 +262,8 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
         <ReactPreviewer files={files} compiler={compiler} compileDelay={0} />
       </StrictMode>
     );
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
+    await waitForDocument();
+    expect(compiler.compile).toHaveBeenCalledOnce();
     post('preview-ready');
     expect(screen.queryByRole('status')).toBeNull();
     unmount();
@@ -168,8 +274,11 @@ describe('ReactPreviewer lifecycle through the public interface', () => {
     const compiler = { compile: vi.fn(async () => result()) };
     const onStatusChange = vi.fn();
     const { rerender } = render(<ReactPreviewer files={files} compiler={compiler} compileDelay={0} onStatusChange={onStatusChange} />);
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
+    await waitForDocument();
     post('resource-status', { phase: 'loading-css', resourceTotal: 2, resourceLoaded: 1, resourceProgress: 50, currentResource: 'old.css' });
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ currentResource: 'old.css', resourceProgress: 50 })
+    );
     rerender(<ReactPreviewer files={{ 'App.tsx': 'export default () => null' }} compiler={compiler} compileDelay={0} onStatusChange={onStatusChange} />);
     expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'compiling', currentResource: undefined, resourceTotal: 0, resourceProgress: 0 }));
   });

@@ -1,10 +1,12 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { previewModules } from './scripts/previewModules.ts'
 import dts from 'vite-plugin-dts'
 
 export default defineConfig({
   plugins: [
     react(),
+    previewModules(),
     dts({
       insertTypesEntry: true,
       include: ['src/lib/ReactPreview/**/*'],

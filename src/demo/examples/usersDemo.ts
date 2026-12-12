@@ -8,7 +8,7 @@ export const usersDemo: DemoDefinition = {
   description: '第三方组件、包子路径图标与远程样式加载。',
   entryFile: 'App.tsx',
   depsInfo: {
-    '@arco-design/web-react': '2.66.16'
+    '@arco-design/web-react': '2.66.19'
   },
   files: {
     'App.tsx': `

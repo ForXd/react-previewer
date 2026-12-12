@@ -7,7 +7,7 @@ export function StatusBar({
   isDirty,
   fileCount
 }: {
-  status: PreviewStatus | null;
+  status: Pick<PreviewStatus, 'phase' | 'compileDuration'> | null;
   compiler: CompilerMode;
   isDirty: boolean;
   fileCount: number;
