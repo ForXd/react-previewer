@@ -10,6 +10,7 @@ import {
 const require = createRequire(import.meta.url);
 const rendererId = 'virtual:preview-react';
 const workerId = 'virtual:preview-babel-worker';
+const workerEntry = 'src/lib/ReactPreview/preview/compilers/babel.worker.ts';
 
 // A published library cannot assume that the consumer copies our assets to a
 // fixed URL. Ship lazy chunks containing self-contained ES module source.
@@ -69,7 +70,13 @@ export function previewModules(): Plugin {
         return `export default ${JSON.stringify(await buildFrameReact())};`;
       }
       if (id === '\0' + workerId) {
-        const chunk = await bundleSource('src/lib/ReactPreview/preview/compilers/babel.worker.ts');
+        // Reuse Vite's dependency cache during development. A blob worker
+        // needs an absolute import URL to reach the dev server.
+        if (this.environment.mode === 'dev') {
+          return `import url from "/${workerEntry}?worker&url";
+export default "import " + JSON.stringify(new URL(url, import.meta.url).href);`;
+        }
+        const chunk = await bundleSource(workerEntry);
         for (const file of chunk.moduleIds) {
           if (file.includes('/src/lib/ReactPreview/')) this.addWatchFile(file);
         }
