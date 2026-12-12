@@ -169,175 +169,126 @@ function transformDepsToEsmLinks(
   };
 }
 
-/**
- * 生成 HTML 中的 import map 脚本标签
- * @param importMap 导入映射
- * @returns HTML 脚本标签字符串
- */
-function generateImportMapScript(importMap: Record<string, string>): string {
-  return `<script type="importmap">
-${JSON.stringify({ imports: importMap }, null, 2)}
-</script>`;
+/** Keep values such as file names and URLs inside the inline script element. */
+function scriptJSON(value: unknown): string {
+  return JSON.stringify(value).replaceAll('<', '\\u003c');
 }
 
-/**
- * 生成动态依赖加载脚本
- * @param depsInfo 依赖信息
- * @param options ESM.sh 配置选项
- * @returns 动态加载脚本字符串
- */
+function generateImportMapScript(imports: Record<string, string>): string {
+  return `<script type="importmap">${scriptJSON({ imports })}</script>`;
+}
+
+type StyleResource = { name: string; url: string };
+
 function generateDynamicDependencyLoader(
   depsInfo: DepsInfo,
   options: EsmOptions = {},
-  styleResources: Array<{ name: string; url: string }> = [],
+  styleResources: StyleResource[] = [],
   enableTailwind = false
 ): string {
-  const result = transformDepsToEsmLinks(depsInfo, options);
-  const dependencies = result.dependencies;
-  
-  const dependencyList = Object.entries(dependencies).map(([name, url]) => ({
-    name,
-    url
-  }));
-  
+  const { dependencies } = transformDepsToEsmLinks(depsInfo, options);
+  return generateResolvedDependencyLoader(dependencies, styleResources, enableTailwind);
+}
+
+/** Use the same resolved URLs for the loader and the document's import map. */
+function generateResolvedDependencyLoader(
+  dependencies: Record<string, string>,
+  styleResources: StyleResource[],
+  enableTailwind: boolean
+): string {
+  const dependencyList = Object.entries(dependencies).map(([name, url]) => ({ name, url }));
   return `
-    // 动态依赖加载器
     const dynamicDependencyLoader = {
       dependencies: new Map(),
+      moduleCache: new Map(),
+      styleCache: new Map(),
+      loading: new Set(),
+      statusQueued: false,
       loadedCount: 0,
-      totalCount: 0,
-      
-      init() {
-        this.moduleCache = new Map();
-        this.styleCache = new Map();
-      },
-      
-      addDependencies(deps) {
-        deps.forEach(dep => {
-          this.dependencies.set(dep.name, { url: dep.url, status: 'pending' });
-          this.totalCount++;
-        });
-        this.updateUI();
-      },
-      
-      setDependencyStatus(name, status, error = null) {
-        const dep = this.dependencies.get(name);
-        if (dep) {
-          const wasDone = dep.status === 'loaded' || dep.status === 'cached' || dep.status === 'error';
-          dep.status = status;
-          if ((status === 'loaded' || status === 'cached' || status === 'error') && !wasDone) {
-            this.loadedCount++;
-          }
-          if (error) dep.error = error;
-          this.updateUI();
-        }
-      },
+      get totalCount() { return this.dependencies.size; },
 
       ensureResource(name, url) {
         if (!this.dependencies.has(name)) {
           this.dependencies.set(name, { url, status: 'pending' });
-          this.totalCount++;
-          this.updateUI();
         }
       },
-      
-      updateUI() {
-        const active = Array.from(this.dependencies.entries()).find(([, dep]) => dep.status === 'loading');
-        this.postStatus(active?.[0]);
+
+      setDependencyStatus(name, status, error) {
+        const dep = this.dependencies.get(name);
+        if (!dep || dep.status === status) return;
+        dep.status = status;
+        if (status === 'loading') {
+          this.loading.add(name);
+        } else if (this.loading.delete(name)) {
+          this.loadedCount++;
+        }
+        if (error) dep.error = error;
+
+        // One snapshot per burst. Hidden iframes can suspend animation frames.
+        if (this.statusQueued) return;
+        this.statusQueued = true;
+        queueMicrotask(() => {
+          this.statusQueued = false;
+          // The final counts will be sent with rendering / ready.
+          if (this.loading.size) this.postStatus(this.loading.values().next().value);
+        });
       },
 
       hasBlockingErrors() {
-        return Array.from(this.dependencies.values()).some((dep) => dep.status === 'error');
+        for (const dep of this.dependencies.values()) {
+          if (dep.status === 'error') return true;
+        }
+        return false;
       },
 
-      postStatus(activeName = '') {
-        const progress = this.totalCount > 0 ? Math.round((this.loadedCount / this.totalCount) * 100) : 100;
-        const phase = activeName.startsWith('style:') || activeName.startsWith('css:') || activeName.startsWith('inline:') || activeName === 'tailwindcss'
-          ? 'loading-css'
-          : 'loading-js';
+      progress() {
+        return {
+          resourceTotal: this.totalCount,
+          resourceLoaded: this.loadedCount,
+          resourceProgress: this.totalCount ? Math.round(this.loadedCount / this.totalCount * 100) : 100
+        };
+      },
+
+      postStatus(activeName) {
+        const isStyle = activeName.startsWith('style:') || activeName.startsWith('css:') ||
+          activeName.startsWith('inline:') || activeName === 'tailwindcss';
         window.parent.postMessage({
           type: 'resource-status',
           data: {
-            phase,
-            resourceTotal: this.totalCount,
-            resourceLoaded: this.loadedCount,
-            resourceProgress: progress,
-            currentResource: activeName || ''
+            ...this.progress(),
+            phase: isStyle ? 'loading-css' : 'loading-js',
+            currentResource: activeName
           }
         }, '*');
       },
+
+      loadModule(name, url) {
+        if (!this.moduleCache.has(url)) this.moduleCache.set(url, import(url));
+        return this.moduleCache.get(url);
+      }
     };
-    
-    // 初始化动态依赖加载器
-    dynamicDependencyLoader.init();
-    
-    // 添加依赖列表
-    const dependencyList = ${JSON.stringify(dependencyList)};
-    const styleResourceList = ${JSON.stringify(styleResources)};
+
+    const dependencyList = ${scriptJSON(dependencyList)};
+    const styleResourceList = ${scriptJSON(styleResources)};
     const tailwindResource = ${enableTailwind
-      ? "{ name: 'tailwindcss', url: 'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3' }"
+      ? "{ name: 'tailwindcss', url: 'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5' }"
       : 'null'};
-    const resourceList = [
-      ...dependencyList,
-      ...styleResourceList.map((resource) => ({
-        name: \`style:\${resource.name}\`,
-        url: resource.url
-      })),
-      ...(tailwindResource ? [tailwindResource] : [])
-    ];
-    dynamicDependencyLoader.addDependencies(resourceList);
-    
-    // 预加载依赖函数
+
     async function preloadDependency(name, url) {
+      dynamicDependencyLoader.ensureResource(name, url);
+      dynamicDependencyLoader.setDependencyStatus(name, 'loading');
       try {
-        dynamicDependencyLoader.setDependencyStatus(name, 'loading');
-        
-        const startTime = Date.now();
-        
-        await dynamicDependencyLoader.loadModule(name, url);
-        
-        const loadTime = Date.now() - startTime;
-        
-        // 根据加载时间和网络状况判断是否为缓存
-        const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-        let cacheThreshold = 50; // 默认缓存阈值
-        
-        if (connection) {
-          if (connection.effectiveType === 'slow-2g' || connection.effectiveType === '2g') {
-            cacheThreshold = 30; // 慢网络降低缓存阈值
-          } else if (connection.effectiveType === '4g') {
-            cacheThreshold = 80; // 快网络提高缓存阈值
-          }
-        }
-        
-        if (loadTime < cacheThreshold) {
-          dynamicDependencyLoader.setDependencyStatus(name, 'cached');
-        } else {
-          dynamicDependencyLoader.setDependencyStatus(name, 'loaded');
-        }
-        
+        const module = await dynamicDependencyLoader.loadModule(name, url);
+        dynamicDependencyLoader.dependencies.get(name).module = module;
+        dynamicDependencyLoader.setDependencyStatus(name, 'loaded');
       } catch (error) {
-        dynamicDependencyLoader.setDependencyStatus(name, 'error');
-        console.error(\`❌ 依赖 \${name} 加载失败:\`, error);
-        
-        // 发送错误消息到父窗口
+        dynamicDependencyLoader.setDependencyStatus(name, 'error', error.message);
         window.parent.postMessage({
           type: 'dependency-error',
-          data: {
-            name: name,
-            url: url,
-            error: error.message
-          }
+          data: { name, url, error: error.message }
         }, '*');
       }
     }
-
-    dynamicDependencyLoader.loadModule = async function(name, url) {
-      if (this.moduleCache.has(url)) return this.moduleCache.get(url);
-      const promise = import(url);
-      this.moduleCache.set(url, promise);
-      return promise;
-    };
 
     function applyCrossOrigin(element, url) {
       try {
@@ -352,16 +303,13 @@ function generateDynamicDependencyLoader(
 
     dynamicDependencyLoader.loadStyle = async function(name, url) {
       this.ensureResource(name, url);
-      if (this.styleCache.has(url)) return this.styleCache.get(url);
-      this.setDependencyStatus(name, 'loading');
+      if (this.dependencies.get(name).status === 'pending') this.setDependencyStatus(name, 'loading');
+      if (this.styleCache.has(url)) {
+        const link = await this.styleCache.get(url);
+        this.setDependencyStatus(name, 'loaded');
+        return link;
+      }
       const promise = new Promise((resolve) => {
-        const existing = Array.from(document.querySelectorAll('link[data-react-preview-style]'))
-          .find((node) => node.getAttribute('data-react-preview-style') === url);
-        if (existing) {
-          resolve(existing);
-          return;
-        }
-
         const link = document.createElement('link');
         const timeout = window.setTimeout(() => {
           window.parent.postMessage({
@@ -403,10 +351,9 @@ function generateDynamicDependencyLoader(
       style.setAttribute('data-react-preview-style', key);
       style.textContent = cssText;
       document.head.appendChild(style);
-      const promise = Promise.resolve(style);
-      this.styleCache.set(key, promise);
-      promise.then(() => this.setDependencyStatus(key, 'loaded'));
-      return promise;
+      this.styleCache.set(key, style);
+      this.setDependencyStatus(key, 'loaded');
+      return style;
     };
 
     window.__reactPreviewResourceLoader = dynamicDependencyLoader;
@@ -415,9 +362,7 @@ function generateDynamicDependencyLoader(
 
     async function preloadStyle(name, url) {
       try {
-        dynamicDependencyLoader.setDependencyStatus(name, 'loading');
         await dynamicDependencyLoader.loadStyle(name, url);
-        dynamicDependencyLoader.setDependencyStatus(name, 'loaded');
       } catch (error) {
         dynamicDependencyLoader.setDependencyStatus(name, 'error', error.message);
       }
@@ -426,6 +371,7 @@ function generateDynamicDependencyLoader(
     async function preloadTailwind() {
       if (!tailwindResource) return;
       try {
+        dynamicDependencyLoader.ensureResource(tailwindResource.name, tailwindResource.url);
         dynamicDependencyLoader.setDependencyStatus(tailwindResource.name, 'loading');
         await new Promise((resolve) => {
           if (window.tailwind) {
@@ -456,19 +402,11 @@ function generateDynamicDependencyLoader(
       }
     }
     
-    // 开始预加载所有依赖
-    Promise.all(
-      [
-        ...dependencyList.map(dep => preloadDependency(dep.name, dep.url)),
-        ...styleResourceList.map(resource => preloadStyle(\`style:\${resource.name}\`, resource.url)),
-        ...(tailwindResource ? [preloadTailwind()] : [])
-      ]
-    ).then(() => {
-      window.dispatchEvent(new CustomEvent('dependencies-ready'));
-    }).catch(error => {
-      console.error('依赖加载过程中出现错误:', error);
-      window.dispatchEvent(new CustomEvent('dependencies-ready'));
-    });
+    const dependenciesReady = Promise.all([
+      ...dependencyList.map(dep => preloadDependency(dep.name, dep.url)),
+      ...styleResourceList.map(resource => preloadStyle(\`style:\${resource.name}\`, resource.url)),
+      ...(tailwindResource ? [preloadTailwind()] : [])
+    ]);
   `;
 }
 
@@ -479,6 +417,8 @@ export {
   normalizeDependencyVersion,
   generateImportMapScript,
   generateDynamicDependencyLoader,
+  generateResolvedDependencyLoader,
+  scriptJSON,
   parsePackagePath,
   type DepsInfo,
   type EsmOptions,

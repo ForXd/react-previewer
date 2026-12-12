@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ErrorInfo, PreviewStatus, ReactPreviewerProps } from '../types';
 import { getPreviewCompilerConfigKey } from '../compilers';
 import { createSourceAttributeKey } from '../sourceAttributes';
@@ -12,6 +12,7 @@ import { HTMLGenerator } from '../utils/HTMLGenerator';
 import { MessageHandler } from '../utils/MessageHandler';
 import { createSourceInfo } from '../utils/sourceSelection';
 import { createModuleLogger } from '../utils/Logger';
+import { FrameRenderer } from './FrameRenderer';
 import { CompilationSession } from './CompilationSession';
 import {
   createInitialStatus,
@@ -31,7 +32,10 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
   });
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const sessionRef = useRef<CompilationSession | null>(null);
-  const errorHandler = useRef(new ErrorHandler());
+  const rendererRef = useRef<FrameRenderer | null>(null);
+  const lastCompiler = useRef<string | null>(null);
+  const [errorHandler] = useState(() => new ErrorHandler());
+  const [generator] = useState(() => new HTMLGenerator());
   const [status, setStatus] = useState(createInitialStatus);
   const statusRef = useRef(status);
   const [document, setDocument] = useState<PreviewDocument>({
@@ -62,22 +66,28 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
 
   useEffect(() => {
     const session = new CompilationSession();
+    const renderer = new FrameRenderer();
     sessionRef.current = session;
+    rendererRef.current = renderer;
     return () => {
       acceptsMessages.current = false;
       sessionRef.current = null;
+      rendererRef.current = null;
+      renderer.dispose();
       void session
         .dispose()
         .catch((error: unknown) => logger.error('Cleanup failed', error));
     };
   }, []);
 
+  // Resource status updates must not rescan the entire virtual project.
+  const filesHash = useMemo(() => createFilesHash(props.files), [props.files]);
+  const compilerKey = getPreviewCompilerConfigKey(props.compiler);
   const compileKey = JSON.stringify([
-    createFilesHash(props.files),
+    filesHash,
     props.entryFile ?? 'App.tsx',
     createDepsHash(props.depsInfo),
     createStylesHash(props.dependencyStyles),
-    getPreviewCompilerConfigKey(props.compiler),
     createSourceAttributeKey(props.sourceAttributeNames),
     props.enableTailwind ?? false
   ]);
@@ -85,6 +95,7 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
 
   useEffect(() => {
     const session = sessionRef.current!;
+    const renderer = rendererRef.current!;
     const input = latest.current;
     let cancelled = false;
     acceptsMessages.current = false;
@@ -93,30 +104,35 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
 
     const timer = window.setTimeout(
       async () => {
+        lastCompiler.current = compilerKey;
         const startedAt = performance.now();
         try {
-          const result = await session.compile(
-            {
-              files: input.files,
-              entryFile: input.entryFile ?? 'App.tsx',
-              depsInfo: input.depsInfo ?? {},
-              sourceAttributeNames: input.sourceAttributeNames
-            },
-            input.compiler
-          );
+          const [result, imports] = await Promise.all([
+            session.compile(
+              {
+                files: input.files,
+                entryFile: input.entryFile ?? 'App.tsx',
+                depsInfo: input.depsInfo ?? {},
+                sourceAttributeNames: input.sourceAttributeNames
+              },
+              input.compiler
+            ),
+            renderer.load(input.depsInfo)
+          ]);
           if (cancelled || !result) return;
           const entryUrl = result.fileUrls.get(result.entryFile);
           if (!entryUrl)
             throw new Error(`Entry file ${result.entryFile} not found`);
-          const html = new HTMLGenerator().generatePreviewHTML(
+          const html = generator.generatePreviewHTML(
             entryUrl,
             input.depsInfo ?? {},
             input.dependencyStyles ?? {},
             normalizePreviewPath(latest.current.initialPath),
             input.sourceAttributeNames,
-            input.enableTailwind ?? false
+            input.enableTailwind ?? false,
+            { ...imports, ...result.moduleImports }
           );
-          errorHandler.current.setBlobToFileMap(
+          errorHandler.setBlobToFileMap(
             result.fileUrls,
             result.sourceMaps
           );
@@ -131,12 +147,12 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
           const failure =
             error instanceof Error ? error : new Error(String(error));
           reportError(
-            errorHandler.current.processCompileError(failure),
+            errorHandler.processCompileError(failure),
             failure
           );
         }
       },
-      Math.max(0, compileDelay)
+      lastCompiler.current === compilerKey ? Math.max(0, compileDelay) : 0
     );
     return () => {
       cancelled = true;
@@ -145,10 +161,10 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
     };
     // Props are captured by content key; callbacks, routes and styling never
     // cancel or restart compilation merely because their identities changed.
-  }, [compileKey, compileDelay, publish, reportError]);
+  }, [compileKey, compilerKey, compileDelay, errorHandler, generator, publish, reportError]);
 
   useEffect(() => {
-    const handler = new MessageHandler(errorHandler.current, {
+    const handler = new MessageHandler(errorHandler, {
       onError: reportError,
       onDependencyError: reportError,
       onElementClick: (data) => {
@@ -217,7 +233,7 @@ export function usePreviewRuntime(props: ReactPreviewerProps) {
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [publish, reportError]);
+  }, [errorHandler, publish, reportError]);
 
   const activateDocument = useCallback(() => {
     acceptsMessages.current = true;

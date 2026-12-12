@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,6 +9,8 @@ import {
   waitFor
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReactPreviewer, type ReactPreviewerProps } from '../src/lib/ReactPreview';
+import { createInitialStatus } from '../src/lib/ReactPreview/preview/runtime/previewState';
 
 vi.mock('@monaco-editor/react', () => ({
   default: ({
@@ -20,6 +23,7 @@ vi.mock('@monaco-editor/react', () => ({
     options?: { ariaLabel?: string };
   }) => (
     <textarea
+      data-testid="monaco"
       aria-label={options?.ariaLabel ?? '代码编辑器'}
       value={value}
       onChange={(event) => onChange?.(event.target.value)}
@@ -39,24 +43,64 @@ vi.mock(
 );
 
 vi.mock('../src/lib/ReactPreview', () => ({
-  ReactPreviewer: ({ files }: { files: Record<string, string> }) => (
+  ReactPreviewer: vi.fn(({ files }: ReactPreviewerProps) => (
     <output data-testid="preview-files">{JSON.stringify(files)}</output>
-  )
+  ))
 }));
 
 import DemoWorkbench from '../src/demo/DemoWorkbench';
 
 describe('DemoWorkbench live editing', () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
 
   beforeEach(() => {
+    vi.clearAllMocks();
     window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  it('keeps a focused draft through IME composition when Monaco finishes loading', async () => {
+    vi.useFakeTimers();
+    render(<DemoWorkbench />);
+    const input = screen.getByLabelText('代码编辑器');
+    act(() => input.focus());
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: '测试' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.dynamicImportSettled();
+    });
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByTestId('monaco')).toBeNull();
+    fireEvent.compositionEnd(input);
+    fireEvent.change(input, { target: { value: '测试输入' } });
+    act(() => input.blur());
+    expect((screen.getByTestId('monaco') as HTMLTextAreaElement).value).toBe('测试输入');
+    expect(screen.getByTestId('preview-files').textContent).toContain('测试输入');
+  });
+
+  it('keeps the preview out of progress, view and route-input renders', () => {
+    render(<DemoWorkbench />);
+    const preview = vi.mocked(ReactPreviewer);
+    const status = preview.mock.calls[0][0].onStatusChange!;
+    const loading = { ...createInitialStatus(), phase: 'loading-js' as const };
+    act(() => status(loading));
+    act(() => status({ ...loading, resourceProgress: 60 }));
+    fireEvent.click(screen.getByRole('button', { name: '手机' }));
+    const path = screen.getByLabelText('预览路径');
+    fireEvent.change(path, { target: { value: '/settings' } });
+    expect(preview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '打开预览路径' }));
+    expect(preview.mock.calls.at(-1)?.[0].initialPath).toBe('/settings');
   });
 
   it('sends Monaco edits from every file to the live preview and can reset them', async () => {
     render(<DemoWorkbench />);
-
-    await screen.findByLabelText('代码编辑器');
+    const status = vi.mocked(ReactPreviewer).mock.calls[0][0].onStatusChange!;
+    act(() => status({ ...createInitialStatus(), phase: 'ready', isLoading: false }));
+    await screen.findByTestId('monaco');
     const editedApp =
       'export default function App() { return <main>Edited live</main>; }';
     fireEvent.change(screen.getByLabelText('代码编辑器'), {

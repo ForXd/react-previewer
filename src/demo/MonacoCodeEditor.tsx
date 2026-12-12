@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import Editor, {
   loader,
+  type EditorProps,
   type Monaco,
   type OnMount
 } from '@monaco-editor/react';
@@ -48,7 +49,25 @@ const getLanguage = (fileName: string) => {
   return languageByExtension[extension] ?? 'plaintext';
 };
 
-interface MonacoCodeEditorProps {
+const editorOptions: EditorProps['options'] = {
+  ariaLabel: '代码编辑器',
+  automaticLayout: true,
+  bracketPairColorization: { enabled: true },
+  fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+  fontLigatures: true,
+  fontSize: 13,
+  lineHeight: 22,
+  lineNumbersMinChars: 3,
+  minimap: { enabled: false },
+  padding: { top: 14, bottom: 14 },
+  renderLineHighlight: 'gutter',
+  renderWhitespace: 'selection',
+  scrollBeyondLastLine: false,
+  tabSize: 2,
+  wordWrap: 'on'
+};
+
+export interface MonacoCodeEditorProps {
   theme: 'vs' | 'vs-dark';
   sourceInfo: SourceInfo | null;
   demoId: string;
@@ -58,7 +77,7 @@ interface MonacoCodeEditorProps {
   onChange: (value: string) => void;
 }
 
-export function MonacoCodeEditor({
+export const MonacoCodeEditor = memo(function MonacoCodeEditor({
   theme,
   sourceInfo,
   demoId,
@@ -70,12 +89,26 @@ export function MonacoCodeEditor({
   const [isMounted, setIsMounted] = useState(false);
   const editorRef = useRef<MonacoEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
+  const handleChange = useCallback(
+    (nextValue: string | undefined) => onChange(nextValue ?? ''),
+    [onChange]
+  );
 
   const handleMount: OnMount = (editor, monacoApi) => {
     editorRef.current = editor;
     monacoRef.current = monacoApi;
     setIsMounted(true);
   };
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!isMounted || !editor || !window.matchMedia) return;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => editor.updateOptions({ smoothScrolling: !motion.matches });
+    update();
+    motion.addEventListener('change', update);
+    return () => motion.removeEventListener('change', update);
+  }, [isMounted]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -129,7 +162,7 @@ export function MonacoCodeEditor({
       value={value}
       theme={theme}
       onMount={handleMount}
-      onChange={(nextValue) => onChange(nextValue ?? '')}
+      onChange={handleChange}
       beforeMount={() => {
         const compilerOptions = {
           allowNonTsExtensions: true,
@@ -149,25 +182,8 @@ export function MonacoCodeEditor({
           noSuggestionDiagnostics: true
         });
       }}
-      options={{
-        ariaLabel: '代码编辑器',
-        automaticLayout: true,
-        bracketPairColorization: { enabled: true },
-        fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
-        fontLigatures: true,
-        fontSize: 13,
-        lineHeight: 22,
-        lineNumbersMinChars: 3,
-        minimap: { enabled: false },
-        padding: { top: 14, bottom: 14 },
-        renderLineHighlight: 'gutter',
-        renderWhitespace: 'selection',
-        scrollBeyondLastLine: false,
-        smoothScrolling: true,
-        tabSize: 2,
-        wordWrap: 'on'
-      }}
+      options={editorOptions}
       loading={<div className="code-editor-loading">正在载入 Monaco…</div>}
     />
   );
-}
+});

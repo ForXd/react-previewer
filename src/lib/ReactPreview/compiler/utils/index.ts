@@ -1,40 +1,17 @@
-/**
- * 创建 JSX 属性
- */
-export function createJSXAttribute(name: string, value: string): {
-  type: string;
-  name: { type: string; name: string };
-  value: { type: string; value: string };
-} {
+import type { JSXAttribute } from '@babel/types';
+
+/** A stable import-map key lets each iframe bind the same code to new blob URLs. */
+export function moduleSpecifier(filename: string): string {
+  return `react-preview:file/${encodeURIComponent(filename)}`;
+}
+
+export function createJSXAttribute(name: string, value: string): JSXAttribute {
   return {
     type: 'JSXAttribute',
-    name: {
-      type: 'JSXIdentifier',
-      name: name
-    },
-    value: {
-      type: 'StringLiteral',
-      value: value
-    }
+    name: { type: 'JSXIdentifier', name },
+    value: { type: 'StringLiteral', value }
   };
 }
-
-/**
- * 检查是否已存在指定属性
- */
-export function hasAttribute(attributes: Array<{
-  type: string;
-  name?: { type: string; name: string };
-  value?: { type: string; value: string };
-}>, attrName: string): boolean {
-  return attributes.some(
-    (attr) =>
-      attr.type === 'JSXAttribute' && 
-      attr.name?.type === 'JSXIdentifier' && 
-      attr.name?.name === attrName,
-  );
-}
-
 
 /**
  * 解析相对路径
@@ -81,7 +58,7 @@ export function getResolvedFilename(filename: string, files: Record<string, stri
 
   for (const ext of extensions) {
     const testFilename = `${filename}${ext}`;
-    if (files[testFilename]) {
+    if (Object.hasOwn(files, testFilename) && files[testFilename]) {
       return testFilename;
     }
   }

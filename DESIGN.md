@@ -25,9 +25,10 @@ src/lib/ReactPreview/
 ├── preview/runtime/
 │   ├── usePreviewRuntime.ts            React lifecycle, iframe protocol, one status
 │   ├── CompilationSession.ts           Scheduling, adapter lifetime, result ownership
+│   ├── FrameRenderer.ts                Per-preview React module URLs
 │   └── previewState.ts                 Status and route normalization
 ├── preview/compilers/                  Babel / Rspack / custom adapter seam
-├── compiler/                           Babel transforms and local dependency graph
+├── compiler/                           Single-pass Babel transforms and module cache
 ├── preview/DependencyResolver.ts       Package versions, CDN resources, import maps
 └── preview/utils/                      HTML runtime, error maps and source lookup
 ```
@@ -48,7 +49,9 @@ example navigation, device frames or demo themes.
    configuration, source attributes or Tailwind settings produce a compilation key.
    Equivalent object literals do not restart compilation. Adapter instances and
    worker factories are compared by identity because they carry behavior.
-2. A changed key invalidates pending work immediately and starts the debounce.
+2. A changed key invalidates pending work immediately. Mount and compiler
+   switches start on the next task. Subsequent edits use `compileDelay`. Pass a
+   new files object on edits so status updates can reuse the project hash.
    Callback, theme, route and inspection updates do not restart this work.
 3. The session serializes compilation, skips obsolete queued requests and discards
    obsolete results. Adapters with mutable state never receive overlapping calls
@@ -62,6 +65,23 @@ example navigation, device frames or demo themes.
 6. Babel releases partial module URLs when a later module fails transformation.
    Custom adapters remain responsible for resources they allocate before rejecting.
 
+Babel transforms each file once, resolving relative imports to stable specifiers.
+The compiler caches immutable Blobs from the last successful project. Path set,
+dependency or source-attribute changes invalidate the cache. Updating CSS also
+invalidates the modules that inline it. Every result allocates fresh URLs and
+supplies `moduleImports` for the new document's import map. Cycles are linked by
+the browser. Initialization failures retry, while source errors keep the worker
+available for the next edit. Worker startup failures use the same transformer on
+the main thread. Rspack loads its WASM and prepares JSX concurrently.
+
+`scripts/previewModules.ts` builds the worker and the isolated React renderer as
+lazy source modules. The host's React remains external. `FrameRenderer` creates
+one set of Blob URLs per preview and aliases both package names and resolved
+URLs to the same modules. The iframe executes them in its own realm. Explicit
+React overrides select the ESM resolver for the whole React family. The host
+releases the worker script after startup or cancellation and the renderer URLs
+on unmount. The demo preloads only its default compiler and renderer.
+
 An adapter shared by multiple preview instances must support independent callers;
 serialization is per preview instance. Keep custom adapter and worker-factory
 identities stable until their behavior should change. The session cannot forcibly
@@ -71,8 +91,9 @@ cancel an arbitrary custom promise; provide adapter cleanup to stop external wor
 
 `PreviewStatus` is the single source of truth for loading and errors. Starting a
 compile resets progress and diagnostics. Successful compilation installs a new
-iframe document and advances to resource loading. JS/CSS progress can advance to
-ready, while compile, dependency and runtime failures advance to error.
+iframe document and advances to resource loading. Resource messages are batched
+per microtask. A layout effect in the iframe signals the first React commit,
+including in a hidden tab. Compile, dependency and runtime failures advance to error.
 
 Only messages from the current iframe window are accepted. Messages from the prior
 document are ignored during recompilation; malformed and foreign messages are
@@ -105,6 +126,11 @@ To extend the project:
   are capped to the available stage width; the editor uses an explicit responsive
   height so tab switching cannot collapse Monaco.
 
+A plain text input makes the source editable while Monaco loads. Monaco loads
+after the first preview settles or after 500 ms, and waits for blur before
+replacing a focused input. Viewport changes resize once, using opacity and
+transform for motion. Reduced-motion preferences disable these effects.
+
 The demo keeps independent drafts and active files for each example in a reducer.
 Switching examples preserves drafts; reset affects only the current example.
 Drafts last for the current page session and are not persisted to storage. Runtime
@@ -125,5 +151,7 @@ Home and End. Inspector selections can open the corresponding file and range.
 - Run `npm test`, `npm run lint`, `npm run build`, `npm run build:lib`, and
   `npm run build:page`. Commit generated `page/` output for GitHub Pages. Keep `dist/` ignored;
   validate it locally and generate it during npm publishing.
+- `npm run test:performance` measures the built default demo from navigation to
+  a visible iframe in fresh Chrome contexts. The median must stay below 1 s.
 - Browser verification covers Babel and Rspack rendering, an editable error and
   recovery, routing, source inspection, themes and desktop/mobile layouts.

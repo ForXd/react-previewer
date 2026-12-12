@@ -37,11 +37,16 @@ function createCompiler(result: PreviewCompileResult): PreviewCompiler & { compi
   };
 }
 
-function postPreviewMessage(
-  iframe: HTMLIFrameElement,
+async function postPreviewMessage(
+  title: string,
   type: string,
   data: Record<string, unknown>
 ) {
+  const iframe = await waitFor(() => {
+    const frame = screen.getByTitle(title) as HTMLIFrameElement;
+    expect(frame.contentDocument?.getElementById('root')).toBeTruthy();
+    return frame;
+  });
   act(() => {
     window.dispatchEvent(new MessageEvent('message', {
       source: iframe.contentWindow,
@@ -106,15 +111,13 @@ describe('ReactPreviewer error presentation', () => {
         onError={onError}
       />
     );
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
-
-    const iframe = screen.getByTitle('dependency preview') as HTMLIFrameElement;
-    postPreviewMessage(iframe, type, {
+    await postPreviewMessage('dependency preview', type, {
       name: '@example/missing',
       url: 'https://esm.sh/@example/missing@1.0.0',
       error: 'Failed to fetch dynamically imported module'
     });
 
+    expect(compiler.compile).toHaveBeenCalledOnce();
     expect(await screen.findByText('Dependency error')).toBeTruthy();
     expect(screen.getByText('@example/missing')).toBeTruthy();
     expect(screen.getByText('https://esm.sh/@example/missing@1.0.0')).toBeTruthy();
@@ -153,10 +156,7 @@ describe('ReactPreviewer error presentation', () => {
         iframeTitle="runtime preview"
       />
     );
-    await waitFor(() => expect(compiler.compile).toHaveBeenCalledOnce());
-
-    const iframe = screen.getByTitle('runtime preview') as HTMLIFrameElement;
-    postPreviewMessage(iframe, 'runtime-error', {
+    await postPreviewMessage('runtime preview', 'runtime-error', {
       filename: 'blob:rspack-bundle',
       lineno: 99,
       colno: 999,
@@ -164,6 +164,7 @@ describe('ReactPreviewer error presentation', () => {
       stack: 'Error: Demo runtime crash\n    at Button (blob:rspack-bundle:2:10)'
     });
 
+    expect(compiler.compile).toHaveBeenCalledOnce();
     expect(await screen.findByText('Runtime error')).toBeTruthy();
     expect(screen.getByText('Button.tsx:5:3')).toBeTruthy();
     expect(screen.getByText((_, element) => (

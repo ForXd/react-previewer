@@ -44,8 +44,15 @@ export function LoadingOverlay({ status, className, style }: LoadingOverlayProps
         )}
 
         {showProgress && (
-          <div className="react-previewer__progress" aria-label={`${status.resourceProgress}%`}>
-            <span style={{ width: `${status.resourceProgress}%` }} />
+          <div
+            className="react-previewer__progress"
+            role="progressbar"
+            aria-label="Loading resources"
+            aria-valuenow={status.resourceProgress}
+          >
+            <span
+              style={{ transform: `scaleX(${status.resourceProgress / 100})` }}
+            />
           </div>
         )}
       </div>

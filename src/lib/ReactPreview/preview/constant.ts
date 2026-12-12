@@ -1,12 +1,12 @@
 export const COMPONENT_LIBRARY_STYLE: Record<string, string> = {
   '@arco-design/web-react':
-    'https://esm.sh/@arco-design/web-react@2.66.16/dist/css/arco.min.css',
-  antd: 'https://esm.sh/antd@6.6.2/dist/reset.css',
+    'https://esm.sh/@arco-design/web-react@2.66.19/dist/css/arco.min.css',
+  antd: 'https://esm.sh/antd@6.7.3/dist/reset.css',
 };
 
 export const DEFAULT_DEPENDENCIES = {
-  react: '19.2.8',
-  'react-dom': '19.2.8',
+  react: '19.3.1',
+  'react-dom': '19.3.1',
 };
 
 export const TRANSFORM_OPTIONS = {

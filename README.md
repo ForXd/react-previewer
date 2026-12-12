@@ -78,7 +78,7 @@ export default function Playground() {
 }
 ```
 
-`files` 的键是虚拟文件路径，值是源代码。入口文件默认是 `App.tsx`，需要默认导出 React 组件。将编辑器内容更新到 `files` 即可驱动实时预览。
+`files` 的键是虚拟文件路径，值是源代码。入口文件默认是 `App.tsx`，需要默认导出 React 组件。编辑时传入新的 `files` 对象，保留未变文件的内容。首次挂载和切换编译器立即启动，连续编辑默认防抖 120 ms。
 
 以下配置示例沿用上面的 `files`。
 
@@ -89,14 +89,22 @@ export default function Playground() {
 ```tsx
 <ReactPreviewer
   files={files}
-  depsInfo={{ antd: '6.6.2' }}
+  depsInfo={{ antd: '6.7.3' }}
   dependencyStyles={{
-    antd: 'https://esm.sh/antd@6.6.2/dist/reset.css'
+    antd: 'https://esm.sh/antd@6.7.3/dist/reset.css'
   }}
 />
 ```
 
-预览中的 React / React DOM 默认使用 19.2.8，独立于宿主应用的版本。可以通过 `depsInfo.react` 指定版本；未单独配置的 React DOM 和 JSX runtime 会使用同一版本。
+React 18.2+ 和 19.x 宿主都可以运行预览。默认 iframe 按需加载随包构建的 React / React DOM 19.3.1，在独立文档中执行。使用本地源码和 CSS 的默认示例无需访问公共 CDN。
+
+要让 iframe 也运行 React 18，可显式设置版本。React DOM 与 JSX runtime 默认跟随，仍可单独配置子路径。显式指定 React 系列依赖时，预览按配置从 esm.sh 或指定的 ESM 地址加载。
+
+```tsx
+<ReactPreviewer files={files} depsInfo={{ react: '18.3.1' }} />
+```
+
+浏览器应用建议使用 ESM 入口，以便打包器按需加载编译器。默认 Babel 在 Worker 中编译，复用未变模块。环境禁止 Worker 时会回退到主线程。第三方依赖、外部样式和 Rspack 首次加载的 WASM 都会影响实际等待时间。
 
 本地 CSS 可直接在预览代码中通过 `import './styles.css'` 引入。使用 Tailwind 工具类时，设置 `enableTailwind` 即可加载 Tailwind Browser runtime；默认关闭。
 
@@ -156,7 +164,7 @@ Cross-Origin-Embedder-Policy: require-corp
 | `depsInfo` | `{}` | 预览依赖及版本 |
 | `dependencyStyles` | `{}` | 依赖对应的样式 URL 或 URL 数组 |
 | `compiler` | `babel` | 内置编译器名称、配置对象或自定义实例 |
-| `compileDelay` | `120` | 文件变化后的编译去抖时间，单位 ms |
+| `compileDelay` | `120` | 连续编辑的防抖时间，单位 ms |
 | `enableTailwind` | `false` | 加载 Tailwind Browser runtime |
 | `initialPath` | `/` | 预览路由，支持 pathname、query 和 hash |
 | `isInspecting` | `false` | 启用元素源码检查 |

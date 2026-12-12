@@ -52,7 +52,7 @@
   border: 0;
   background: var(--rp-surface);
   opacity: 1;
-  transition: opacity 180ms ease;
+  transition: opacity 120ms ease-out;
 }
 
 .react-previewer__iframe--loading {
@@ -72,7 +72,6 @@
 .react-previewer__loading {
   padding: 24px;
   background: color-mix(in srgb, var(--rp-surface) 88%, transparent);
-  backdrop-filter: blur(8px);
 }
 
 .react-previewer__loading-card {
@@ -134,7 +133,8 @@
   height: 100%;
   background: var(--rp-accent);
   border-radius: inherit;
-  transition: width 180ms ease;
+  transform-origin: left center;
+  transition: transform 130ms ease-out;
 }
 
 .react-previewer__error {
@@ -339,7 +339,7 @@ pre.react-previewer__code {
 
 @media (prefers-reduced-motion: reduce) {
   .react-previewer__spinner {
-    animation-duration: 1.5s;
+    animation: none;
   }
 
   .react-previewer__iframe,

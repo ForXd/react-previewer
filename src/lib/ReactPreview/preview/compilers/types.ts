@@ -25,6 +25,8 @@ export interface PreviewCompileInput {
 
 export interface PreviewCompileResult {
   fileUrls: Map<string, string>;
+  /** Document-local import map entries, resolved only when imported by the app. */
+  moduleImports?: Record<string, string>;
   sourceMaps?: Map<string, string>;
   entryFile: string;
   transformedFiles: number;
